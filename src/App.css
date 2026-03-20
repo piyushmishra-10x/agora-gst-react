@@ -1,0 +1,128 @@
+.app {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+h1 {
+  font-size: 28px;
+  margin-bottom: 24px;
+}
+
+.join-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 400px;
+}
+
+.join-form label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.input-row input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+.input-row button,
+.leave-btn {
+  padding: 8px 20px;
+  background: #0066ff;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.input-row button:hover,
+.leave-btn:hover {
+  background: #0052cc;
+}
+
+.leave-btn {
+  margin-bottom: 16px;
+  background: #dc3545;
+}
+
+.leave-btn:hover {
+  background: #b02a37;
+}
+
+.status {
+  padding: 12px 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  font-size: 15px;
+  background: #f0f0f0;
+  color: #333;
+}
+
+.status.connected {
+  background: #d4edda;
+  color: #155724;
+}
+
+.status.error {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.status.waiting {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.streams-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(480px, 1fr));
+  gap: 16px;
+}
+
+.stream-card {
+  position: relative;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+}
+
+.stream-label {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: white;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .status {
+    background: #2a2a2a;
+    color: #ddd;
+  }
+  .status.connected {
+    background: #1a3a2a;
+    color: #8fd;
+  }
+  .status.error {
+    background: #3a1a1a;
+    color: #faa;
+  }
+  .status.waiting {
+    background: #3a3a1a;
+    color: #fda;
+  }
+}
