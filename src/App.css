@@ -195,6 +195,90 @@ h1 {
   margin-top: 4px;
 }
 
+/* Teleop panel */
+.teleop-panel {
+  background: #1a2a1a;
+  border: 1px solid #3a5a3a;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.teleop-panel.teleop-disabled {
+  background: #2a2a2a;
+  border-color: #444;
+  color: #888;
+}
+
+.teleop-title {
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 10px;
+  color: #8fd;
+}
+
+.teleop-buttons {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.teleop-row {
+  display: flex;
+  gap: 4px;
+}
+
+.teleop-btn {
+  width: 56px;
+  height: 44px;
+  font-size: 16px;
+  font-weight: 700;
+  border: 1px solid #4a6a4a;
+  border-radius: 6px;
+  background: #2a3a2a;
+  color: #cfc;
+  cursor: pointer;
+  user-select: none;
+}
+
+.teleop-btn:hover {
+  background: #3a5a3a;
+}
+
+.teleop-btn:active {
+  background: #4a7a4a;
+}
+
+.teleop-btn.stop-btn {
+  width: 56px;
+  background: #5a2a2a;
+  border-color: #8a3a3a;
+  color: #faa;
+}
+
+.teleop-btn.stop-btn:hover {
+  background: #7a3a3a;
+}
+
+.teleop-hint {
+  font-size: 11px;
+  color: #888;
+  text-align: center;
+}
+
+.teleop-status {
+  font-size: 12px;
+  color: #aaa;
+  font-family: ui-monospace, Consolas, monospace;
+  margin-top: 4px;
+}
+
+.teleop-status.robot-status {
+  color: #7df;
+}
+
 @media (prefers-color-scheme: dark) {
   .status {
     background: #2a2a2a;

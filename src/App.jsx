@@ -248,7 +248,123 @@ function StatsOverlay({ uid, stats, rtt }) {
   )
 }
 
+function useTeleop(client, isConnected) {
+  const [teleopEnabled, setTeleopEnabled] = useState(false)
+  const [lastCmd, setLastCmd] = useState(null)
+  const [robotStatus, setRobotStatus] = useState(null)
+
+  // Enable teleop once connected (Web SDK doesn't need createDataStream)
+  useEffect(() => {
+    if (!isConnected) return
+    setTeleopEnabled(true)
+    console.log('Teleop enabled — sendStreamMessage ready')
+    return () => setTeleopEnabled(false)
+  }, [isConnected])
+
+  // Listen for data from robot (e.g. battery status, acknowledgments)
+  useEffect(() => {
+    if (!isConnected) return
+
+    const onStreamMessage = (_uid, data) => {
+      try {
+        const msg = JSON.parse(new TextDecoder().decode(data))
+        setRobotStatus(msg)
+      } catch {
+        // non-JSON data
+      }
+    }
+    client.on('stream-message', onStreamMessage)
+    return () => client.off('stream-message', onStreamMessage)
+  }, [client, isConnected])
+
+  const sendTeleop = useCallback((cmd) => {
+    if (!teleopEnabled) return
+    const payload = JSON.stringify(cmd)
+    client.sendStreamMessage(new TextEncoder().encode(payload))
+      .then(() => setLastCmd(cmd))
+      .catch(err => console.error('Failed to send teleop:', err))
+  }, [client, teleopEnabled])
+
+  // Keyboard controls
+  useEffect(() => {
+    if (!teleopEnabled) return
+
+    const keyMap = {
+      'ArrowUp':    { linear: 0.5,  angular: 0.0 },
+      'ArrowDown':  { linear: -0.5, angular: 0.0 },
+      'ArrowLeft':  { linear: 0.0,  angular: 0.5 },
+      'ArrowRight': { linear: 0.0,  angular: -0.5 },
+      'w':          { linear: 0.5,  angular: 0.0 },
+      's':          { linear: -0.5, angular: 0.0 },
+      'a':          { linear: 0.0,  angular: 0.5 },
+      'd':          { linear: 0.0,  angular: -0.5 },
+      ' ':          { linear: 0.0,  angular: 0.0 },  // space = stop
+    }
+
+    const onKeyDown = (e) => {
+      const cmd = keyMap[e.key]
+      if (cmd) {
+        e.preventDefault()
+        sendTeleop(cmd)
+      }
+    }
+
+    const onKeyUp = (e) => {
+      if (keyMap[e.key]) {
+        e.preventDefault()
+        sendTeleop({ linear: 0.0, angular: 0.0 })
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [teleopEnabled, sendTeleop])
+
+  return { teleopEnabled, lastCmd, robotStatus, sendTeleop }
+}
+
+function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, sendTeleop }) {
+  if (!teleopEnabled) {
+    return <div className="teleop-panel teleop-disabled">Teleop: connecting data stream...</div>
+  }
+
+  return (
+    <div className="teleop-panel">
+      <div className="teleop-title">Teleop Controls</div>
+      <div className="teleop-buttons">
+        <div className="teleop-row">
+          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0.5, angular: 0.0 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>W</button>
+        </div>
+        <div className="teleop-row">
+          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0, angular: 0.5 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>A</button>
+          <button className="teleop-btn stop-btn" onClick={() => sendTeleop({ linear: 0, angular: 0 })}>STOP</button>
+          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0, angular: -0.5 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>D</button>
+        </div>
+        <div className="teleop-row">
+          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: -0.5, angular: 0.0 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>S</button>
+        </div>
+      </div>
+      <div className="teleop-hint">Keyboard: W/A/S/D or Arrow keys | Space = Stop</div>
+      {lastCmd && (
+        <div className="teleop-status">
+          Last: linear={lastCmd.linear} angular={lastCmd.angular}
+        </div>
+      )}
+      {robotStatus && (
+        <div className="teleop-status robot-status">
+          Robot: {JSON.stringify(robotStatus)}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Viewer({ channel }) {
+  const client = useRTCClient()
   const { isConnected, error: joinError } = useJoin({
     appid: APP_ID,
     channel,
@@ -260,6 +376,7 @@ function Viewer({ channel }) {
   const videoStats = useVideoStats()
   const rtt = useNetworkStats()
   const [showStats, setShowStats] = useState(true)
+  const { teleopEnabled, lastCmd, robotStatus, sendTeleop } = useTeleop(client, isConnected)
   // Log every stats update to CSV buffer
   useLatencyLogger(videoStats, rtt)
 
@@ -289,6 +406,12 @@ function Viewer({ channel }) {
           Download CSV ({csvLog.rows.length} rows)
         </button>
       </div>
+      <TeleopPanel
+        teleopEnabled={teleopEnabled}
+        lastCmd={lastCmd}
+        robotStatus={robotStatus}
+        sendTeleop={sendTeleop}
+      />
       {remoteUsers.length === 0 && (
         <div className="status waiting">
           Waiting for streams... Make sure your GStreamer pipeline is running.
