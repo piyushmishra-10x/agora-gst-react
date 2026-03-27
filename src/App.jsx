@@ -427,6 +427,12 @@ function useTeleop(client, isConnected) {
   const [teleopEnabled, setTeleopEnabled] = useState(false)
   const [lastCmd, setLastCmd] = useState(null)
   const [robotStatus, setRobotStatus] = useState(null)
+  const [deadmanActive, setDeadmanActive] = useState(false)
+  const deadmanRef = useRef(false)
+  const pressedKeysRef = useRef(new Set())
+
+  // Keep ref in sync so keyboard callbacks always see latest value
+  useEffect(() => { deadmanRef.current = deadmanActive }, [deadmanActive])
 
   // Enable teleop once connected (Web SDK doesn't need createDataStream)
   useEffect(() => {
@@ -452,43 +458,112 @@ function useTeleop(client, isConnected) {
     return () => client.off('stream-message', onStreamMessage)
   }, [client, isConnected])
 
+  // Send command matching backend UDP format: { deadman, linear_x, linear_y, angular_z }
   const sendTeleop = useCallback((cmd) => {
     if (!teleopEnabled) return
-    const msg = { ...cmd, ts: Date.now() }
+    const msg = {
+      deadman: cmd.deadman !== undefined ? cmd.deadman : deadmanRef.current,
+      linear_x: cmd.linear_x ?? 0.0,
+      linear_y: cmd.linear_y ?? 0.0,
+      angular_z: cmd.angular_z ?? 0.0,
+      ts: Date.now(),
+    }
     const payload = JSON.stringify(msg)
     client.sendStreamMessage(new TextEncoder().encode(payload))
       .then(() => setLastCmd(msg))
       .catch(err => console.error('Failed to send teleop:', err))
   }, [client, teleopEnabled])
 
-  // Keyboard controls
+  // Send stop (zero velocity with deadman off)
+  const sendStop = useCallback(() => {
+    sendTeleop({ deadman: false, linear_x: 0, linear_y: 0, angular_z: 0 })
+  }, [sendTeleop])
+
+  // Toggle deadman and immediately send the new state
+  const toggleDeadman = useCallback(() => {
+    setDeadmanActive(prev => {
+      const next = !prev
+      deadmanRef.current = next
+      // When turning deadman OFF, immediately zero all velocities
+      if (!next) {
+        pressedKeysRef.current.clear()
+        sendTeleop({ deadman: false, linear_x: 0, linear_y: 0, angular_z: 0 })
+      } else {
+        // When turning ON, send current state (zero velocity, deadman active)
+        sendTeleop({ deadman: true, linear_x: 0, linear_y: 0, angular_z: 0 })
+      }
+      return next
+    })
+  }, [sendTeleop])
+
+  // Keyboard controls — matches backend endpoints:
+  //   W / ArrowUp    = move forward  (linear_x +)
+  //   S / ArrowDown  = move backward (linear_x -)
+  //   A              = move left     (linear_y +)
+  //   D              = move right    (linear_y -)
+  //   Q / ArrowLeft  = rotate left   (angular_z +)
+  //   E / ArrowRight = rotate right  (angular_z -)
+  //   Space          = toggle deadman switch
   useEffect(() => {
     if (!teleopEnabled) return
 
-    const keyMap = {
-      'ArrowUp':    { linear: 0.5,  angular: 0.0 },
-      'ArrowDown':  { linear: -0.5, angular: 0.0 },
-      'ArrowLeft':  { linear: 0.0,  angular: 0.5 },
-      'ArrowRight': { linear: 0.0,  angular: -0.5 },
-      'w':          { linear: 0.5,  angular: 0.0 },
-      's':          { linear: -0.5, angular: 0.0 },
-      'a':          { linear: 0.0,  angular: 0.5 },
-      'd':          { linear: 0.0,  angular: -0.5 },
-      ' ':          { linear: 0.0,  angular: 0.0 },  // space = stop
+    const VELOCITY_STEP = 0.2
+
+    const keyActions = {
+      'w':          { axis: 'linear_x',  sign: +1 },
+      'ArrowUp':    { axis: 'linear_x',  sign: +1 },
+      's':          { axis: 'linear_x',  sign: -1 },
+      'ArrowDown':  { axis: 'linear_x',  sign: -1 },
+      'a':          { axis: 'linear_y',  sign: +1 },
+      'd':          { axis: 'linear_y',  sign: -1 },
+      'q':          { axis: 'angular_z', sign: +1 },
+      'ArrowLeft':  { axis: 'angular_z', sign: +1 },
+      'e':          { axis: 'angular_z', sign: -1 },
+      'ArrowRight': { axis: 'angular_z', sign: -1 },
+    }
+
+    function buildCmdFromPressed() {
+      const dm = deadmanRef.current
+      const cmd = { deadman: dm, linear_x: 0, linear_y: 0, angular_z: 0 }
+      if (!dm) return cmd  // deadman OFF — always zero
+      for (const key of pressedKeysRef.current) {
+        const action = keyActions[key]
+        if (action) {
+          cmd[action.axis] += action.sign * VELOCITY_STEP
+        }
+      }
+      // Clamp to +-1.0
+      cmd.linear_x = Math.max(-1, Math.min(1, cmd.linear_x))
+      cmd.linear_y = Math.max(-1, Math.min(1, cmd.linear_y))
+      cmd.angular_z = Math.max(-1, Math.min(1, cmd.angular_z))
+      return cmd
     }
 
     const onKeyDown = (e) => {
-      const cmd = keyMap[e.key]
-      if (cmd) {
+      if (e.key === ' ') {
         e.preventDefault()
-        sendTeleop(cmd)
+        toggleDeadman()
+        return
+      }
+      if (keyActions[e.key]) {
+        e.preventDefault()
+        if (!pressedKeysRef.current.has(e.key)) {
+          pressedKeysRef.current.add(e.key)
+          sendTeleop(buildCmdFromPressed())
+        }
       }
     }
 
     const onKeyUp = (e) => {
-      if (keyMap[e.key]) {
+      if (keyActions[e.key]) {
         e.preventDefault()
-        sendTeleop({ linear: 0.0, angular: 0.0 })
+        pressedKeysRef.current.delete(e.key)
+        if (pressedKeysRef.current.size === 0) {
+          // All keys released — send zero velocity but keep deadman state
+          sendTeleop({ deadman: deadmanRef.current, linear_x: 0, linear_y: 0, angular_z: 0 })
+        } else {
+          sendTeleop(buildCmdFromPressed())
+        }
       }
     }
 
@@ -498,12 +573,17 @@ function useTeleop(client, isConnected) {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
     }
-  }, [teleopEnabled, sendTeleop])
+  }, [teleopEnabled, sendTeleop, toggleDeadman])
 
-  return { teleopEnabled, lastCmd, robotStatus, sendTeleop }
+  return { teleopEnabled, lastCmd, robotStatus, deadmanActive, toggleDeadman, sendTeleop, sendStop }
 }
 
-function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, sendTeleop }) {
+function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, deadmanActive, toggleDeadman, sendTeleop, sendStop }) {
+  const STEP = 0.2
+
+  const cmd = (overrides) => ({ deadman: deadmanActive, linear_x: 0, linear_y: 0, angular_z: 0, ...overrides })
+  const release = () => sendTeleop({ deadman: deadmanActive, linear_x: 0, linear_y: 0, angular_z: 0 })
+
   if (!teleopEnabled) {
     return <div className="teleop-panel teleop-disabled">Teleop: connecting data stream...</div>
   }
@@ -511,23 +591,47 @@ function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, sendTeleop }) {
   return (
     <div className="teleop-panel">
       <div className="teleop-title">Teleop Controls</div>
-      <div className="teleop-buttons">
+
+      {/* Deadman toggle */}
+      <div className="teleop-deadman-row">
+        <button
+          className={`teleop-deadman-btn ${deadmanActive ? 'deadman-on' : 'deadman-off'}`}
+          onClick={toggleDeadman}
+          title="Toggle Deadman Switch (Space)"
+        >
+          {deadmanActive ? 'DEADMAN: ON' : 'DEADMAN: OFF'}
+        </button>
+        <span className="teleop-deadman-hint">
+          {deadmanActive ? 'Robot will respond to commands' : 'Robot locked — press Space or click to enable'}
+        </span>
+      </div>
+
+      <div className={`teleop-buttons ${!deadmanActive ? 'teleop-buttons-disabled' : ''}`}>
+        {/* Row 1: Rotate Left, Forward, Rotate Right */}
         <div className="teleop-row">
-          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0.5, angular: 0.0 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>W</button>
+          <button className="teleop-btn rotate-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ angular_z: STEP }))} onMouseUp={release} title="Rotate Left (Q)">&#x21B6; Q</button>
+          <button className="teleop-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ linear_x: STEP }))} onMouseUp={release} title="Forward (W)">W &#x2191;</button>
+          <button className="teleop-btn rotate-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ angular_z: -STEP }))} onMouseUp={release} title="Rotate Right (E)">E &#x21B7;</button>
         </div>
+        {/* Row 2: Move Left, Stop, Move Right */}
         <div className="teleop-row">
-          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0, angular: 0.5 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>A</button>
-          <button className="teleop-btn stop-btn" onClick={() => sendTeleop({ linear: 0, angular: 0 })}>STOP</button>
-          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: 0, angular: -0.5 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>D</button>
+          <button className="teleop-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ linear_y: STEP }))} onMouseUp={release} title="Strafe Left (A)">&#x2190; A</button>
+          <button className="teleop-btn stop-btn" onClick={() => sendStop()} title="Emergency Stop">STOP</button>
+          <button className="teleop-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ linear_y: -STEP }))} onMouseUp={release} title="Strafe Right (D)">D &#x2192;</button>
         </div>
+        {/* Row 3: Backward */}
         <div className="teleop-row">
-          <button className="teleop-btn" onMouseDown={() => sendTeleop({ linear: -0.5, angular: 0.0 })} onMouseUp={() => sendTeleop({ linear: 0, angular: 0 })}>S</button>
+          <button className="teleop-btn" style={{ visibility: 'hidden' }}>&nbsp;</button>
+          <button className="teleop-btn" disabled={!deadmanActive} onMouseDown={() => sendTeleop(cmd({ linear_x: -STEP }))} onMouseUp={release} title="Backward (S)">S &#x2193;</button>
+          <button className="teleop-btn" style={{ visibility: 'hidden' }}>&nbsp;</button>
         </div>
       </div>
-      <div className="teleop-hint">Keyboard: W/A/S/D or Arrow keys | Space = Stop</div>
+      <div className="teleop-hint">
+        Space = Toggle Deadman | W/S = Forward/Back | A/D = Strafe Left/Right | Q/E = Rotate
+      </div>
       {lastCmd && (
         <div className="teleop-status">
-          Last: linear={lastCmd.linear} angular={lastCmd.angular} ts={lastCmd.ts}
+          Last: x={lastCmd.linear_x} y={lastCmd.linear_y} az={lastCmd.angular_z} deadman={lastCmd.deadman ? 'ON' : 'OFF'}
         </div>
       )}
       {robotStatus && (
@@ -559,7 +663,7 @@ function StreamCard({ track, showStats, videoStats, rtt }) {
   )
 }
 
-function ViewerInner({ channel }) {
+function ViewerInner({ channel, showTeleop }) {
   const client = useRTCClient()
   const { isConnected, error: joinError } = useJoin({
     appid: APP_ID,
@@ -572,7 +676,7 @@ function ViewerInner({ channel }) {
   const videoStats = useVideoStats()
   const rtt = useNetworkStats()
   const [showStats, setShowStats] = useState(true)
-  const { teleopEnabled, lastCmd, robotStatus, sendTeleop } = useTeleop(client, isConnected)
+  const { teleopEnabled, lastCmd, robotStatus, deadmanActive, toggleDeadman, sendTeleop, sendStop } = useTeleop(client, isConnected)
   useLatencyLogger(videoStats, rtt)
 
   if (joinError) {
@@ -600,15 +704,26 @@ function ViewerInner({ channel }) {
           ))}
         </div>
       )}
+      {showTeleop && (
+        <TeleopPanel
+          teleopEnabled={teleopEnabled}
+          lastCmd={lastCmd}
+          robotStatus={robotStatus}
+          deadmanActive={deadmanActive}
+          toggleDeadman={toggleDeadman}
+          sendTeleop={sendTeleop}
+          sendStop={sendStop}
+        />
+      )}
     </div>
   )
 }
 
-function Viewer({ channel }) {
+function Viewer({ channel, showTeleop }) {
   const [client] = useState(() => createClient())
   return (
     <AgoraRTCProvider client={client}>
-      <ViewerInner channel={channel} />
+      <ViewerInner channel={channel} showTeleop={showTeleop} />
     </AgoraRTCProvider>
   )
 }
@@ -709,8 +824,8 @@ function App() {
             <ExportToolbar />
           </div>
           <div className="cameras-grid">
-            {activeChannels.map(ch => (
-              <Viewer key={ch} channel={ch} />
+            {activeChannels.map((ch, idx) => (
+              <Viewer key={ch} channel={ch} showTeleop={idx === 0} />
             ))}
           </div>
         </div>

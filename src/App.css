@@ -280,6 +280,75 @@ h1 {
   background: #7a3a3a;
 }
 
+.teleop-btn.rotate-btn {
+  background: #2a2a3a;
+  border-color: #4a4a6a;
+  color: #ccf;
+  font-size: 13px;
+}
+
+.teleop-btn.rotate-btn:hover {
+  background: #3a3a5a;
+}
+
+.teleop-btn.rotate-btn:active {
+  background: #4a4a7a;
+}
+
+.teleop-deadman-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.teleop-deadman-btn {
+  padding: 8px 20px;
+  font-size: 14px;
+  font-weight: 700;
+  border: 2px solid;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  letter-spacing: 0.5px;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.teleop-deadman-btn.deadman-on {
+  background: #2a5a2a;
+  border-color: #4ade80;
+  color: #4ade80;
+}
+
+.teleop-deadman-btn.deadman-on:hover {
+  background: #3a6a3a;
+}
+
+.teleop-deadman-btn.deadman-off {
+  background: #5a2a2a;
+  border-color: #f87171;
+  color: #f87171;
+}
+
+.teleop-deadman-btn.deadman-off:hover {
+  background: #6a3a3a;
+}
+
+.teleop-deadman-hint {
+  font-size: 12px;
+  color: #888;
+}
+
+.teleop-buttons-disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.teleop-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .teleop-hint {
   font-size: 11px;
   color: #888;
