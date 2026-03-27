@@ -11,32 +11,76 @@ import {
 import './App.css'
 
 const APP_ID = '89bfa55ce22e4cd8af5451c23a45769d'
-const DEFAULT_CHANNEL = 'gmsl_cam'
+const CAMERAS = Array.from({ length: 6 }, (_, i) => `gmsl_cam${i}`)
 const STATS_INTERVAL_MS = 500
 const HISTORY_SIZE = 120 // 60 seconds at 500ms intervals
 
-const client = AgoraRTC.createClient({ mode: 'live', codec: 'h264' })
+function createClient() {
+  return AgoraRTC.createClient({ mode: 'live', codec: 'h264' })
+}
 
-// Global CSV log buffer for download
-const csvLog = {
+// Global render stats store — StreamCards write, CSV logger reads
+const renderStatsStore = new Map()
+
+// Global latency log buffer with multi-format export
+const latencyLog = {
   rows: [],
   startTime: null,
   add(row) {
     if (!this.startTime) this.startTime = Date.now()
     this.rows.push(row)
   },
-  download() {
-    const header = 'timestamp_ms,elapsed_s,uid,end2end_ms,transport_ms,jitter_buffer_ms,rtt_ms,fps,bitrate_kbps,packet_loss,resolution,codec\n'
-    const body = this.rows.map(r =>
-      `${r.ts},${r.elapsed},${r.uid},${r.e2e},${r.transport},${r.jitter},${r.rtt},${r.fps},${r.bitrate},${r.packetLoss},${r.resolution},${r.codec}`
-    ).join('\n')
-    const blob = new Blob([header + body], { type: 'text/csv' })
+  _save(blob, filename) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `client_latency_${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.csv`
+    a.download = filename
     a.click()
     URL.revokeObjectURL(url)
+  },
+  _timestamp() {
+    return new Date().toISOString().slice(0, 19).replace(/:/g, '-')
+  },
+  downloadCSV() {
+    const header = 'timestamp_ms,elapsed_s,uid,end2end_ms,network_transport_ms,decode_jitter_ms,rtt_ms,fps,paint_fps,dropped_frames,bitrate_kbps,packet_loss,resolution,codec\n'
+    const body = this.rows.map(r =>
+      `${r.ts},${r.elapsed},${r.uid},${r.e2e},${r.transport},${r.jitter},${r.rtt},${r.fps},${r.paintFps ?? ''},${r.droppedFrames ?? ''},${r.bitrate},${r.packetLoss},${r.resolution},${r.codec}`
+    ).join('\n')
+    this._save(
+      new Blob([header + body], { type: 'text/csv' }),
+      `latency_${this._timestamp()}.csv`
+    )
+  },
+  downloadJSON() {
+    const data = {
+      exportedAt: new Date().toISOString(),
+      durationSec: this.startTime ? ((Date.now() - this.startTime) / 1000).toFixed(1) : 0,
+      sampleCount: this.rows.length,
+      samples: this.rows.map(r => ({
+        timestamp_ms: r.ts,
+        elapsed_s: parseFloat(r.elapsed),
+        uid: r.uid,
+        latency: {
+          end2end_ms: r.e2e,
+          network_transport_ms: r.transport,
+          decode_jitter_ms: r.jitter,
+          rtt_ms: r.rtt,
+        },
+        video: {
+          fps: r.fps,
+          paint_fps: r.paintFps ?? null,
+          dropped_frames: r.droppedFrames ?? null,
+          bitrate_kbps: r.bitrate,
+          packet_loss: r.packetLoss,
+          resolution: r.resolution,
+          codec: r.codec,
+        },
+      })),
+    }
+    this._save(
+      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+      `latency_${this._timestamp()}.json`
+    )
   },
   clear() {
     this.rows = []
@@ -85,10 +129,11 @@ function useNetworkStats() {
 function useLatencyLogger(stats, rtt) {
   useEffect(() => {
     const now = Date.now()
-    const elapsed = csvLog.startTime ? ((now - csvLog.startTime) / 1000).toFixed(1) : '0.0'
+    const elapsed = latencyLog.startTime ? ((now - latencyLog.startTime) / 1000).toFixed(1) : '0.0'
     for (const [uid, s] of Object.entries(stats)) {
       if (s.end2EndDelay == null) continue
-      csvLog.add({
+      const rs = renderStatsStore.get(uid)
+      latencyLog.add({
         ts: now,
         elapsed,
         uid,
@@ -97,7 +142,9 @@ function useLatencyLogger(stats, rtt) {
         jitter: Math.round(s.receiveDelay ?? 0),
         rtt: Math.round(rtt ?? 0),
         fps: Math.round(s.receiveFrameRate ?? 0),
-        bitrate: Math.round(s.receiveBitrate ?? 0),
+        paintFps: rs?.paintFps ?? null,
+        droppedFrames: rs?.droppedFrames ?? null,
+        bitrate: Math.round((s.receiveBitrate ?? 0) / 1000),
         packetLoss: Math.round(s.receivePacketsLost ?? 0),
         resolution: `${s.receiveResolutionWidth}x${s.receiveResolutionHeight}`,
         codec: s.codecType ?? '',
@@ -154,7 +201,104 @@ function latencyColor(ms) {
   return '#f87171'                 // red
 }
 
-function StatsOverlay({ uid, stats, rtt }) {
+// Measures actual browser frame paint timing via requestVideoFrameCallback.
+// Returns { avgInterval, droppedFrames, paintFps } or null if not supported.
+function useRenderLatency(containerRef) {
+  const [renderStats, setRenderStats] = useState(null)
+  const stateRef = useRef({ intervals: [], lastPaintTime: null, totalFrames: 0, active: false, attachedVideo: null })
+
+  useEffect(() => {
+    const state = stateRef.current
+    state.active = true
+
+    const container = containerRef.current
+    if (!container) return
+
+    function attachToVideo(video) {
+      if (state.attachedVideo === video) return  // already attached
+      state.attachedVideo = video
+      state.intervals = []
+      state.lastPaintTime = null
+      state.totalFrames = 0
+
+      console.log('[RenderLatency] attached to <video> element', video)
+
+      if (video.requestVideoFrameCallback) {
+        function onFrame(_now, metadata) {
+          if (!state.active || state.attachedVideo !== video) return
+
+          if (state.lastPaintTime !== null) {
+            const interval = metadata.presentationTime - state.lastPaintTime
+            if (interval > 0 && interval < 1000) {  // sanity check
+              state.intervals.push(interval)
+              if (state.intervals.length > 60) state.intervals.shift()
+            }
+          }
+          state.lastPaintTime = metadata.presentationTime
+          state.totalFrames++
+
+          const quality = video.getVideoPlaybackQuality?.()
+          const dropped = quality?.droppedVideoFrames ?? 0
+
+          // Update React state every 15 frames
+          if (state.totalFrames % 15 === 0 && state.intervals.length > 0) {
+            const avgInterval = state.intervals.reduce((a, b) => a + b, 0) / state.intervals.length
+            setRenderStats({
+              avgInterval: Math.round(avgInterval * 10) / 10,
+              paintFps: avgInterval > 0 ? Math.round(1000 / avgInterval) : null,
+              droppedFrames: dropped,
+              supported: true,
+            })
+          }
+
+          video.requestVideoFrameCallback(onFrame)
+        }
+        video.requestVideoFrameCallback(onFrame)
+      } else {
+        // Fallback: poll VideoPlaybackQuality
+        const id = setInterval(() => {
+          if (!state.active) { clearInterval(id); return }
+          const quality = video.getVideoPlaybackQuality?.()
+          if (quality) {
+            setRenderStats({
+              avgInterval: null,
+              paintFps: quality.totalVideoFrames > 0
+                ? Math.round(quality.totalVideoFrames / (performance.now() / 1000))
+                : null,
+              droppedFrames: quality.droppedVideoFrames ?? null,
+              supported: false,
+            })
+          }
+        }, 1000)
+      }
+    }
+
+    // Poll for the <video> element — the Agora SDK creates it asynchronously
+    // and may recreate it when tracks change. Polling is more reliable than
+    // MutationObserver for deeply nested or replaced elements.
+    const pollId = setInterval(() => {
+      if (!state.active) return
+      const video = container.querySelector('video')
+      if (video && video !== state.attachedVideo) {
+        attachToVideo(video)
+      }
+    }, 500)
+
+    // Also check immediately
+    const video = container.querySelector('video')
+    if (video) attachToVideo(video)
+
+    return () => {
+      state.active = false
+      state.attachedVideo = null
+      clearInterval(pollId)
+    }
+  }, [containerRef])
+
+  return renderStats
+}
+
+function StatsOverlay({ uid, stats, rtt, renderStats }) {
   const s = stats[uid]
   const history = useLatencyHistory(uid, stats)
   const [showDetail, setShowDetail] = useState(false)
@@ -167,18 +311,20 @@ function StatsOverlay({ uid, stats, rtt }) {
 
   return (
     <div className="stats-overlay" onClick={() => setShowDetail(v => !v)} style={{ pointerEvents: 'auto', cursor: 'pointer' }}>
-      <div className="stats-title">Latency Stats {history ? `(${history.samples} samples)` : ''}</div>
+      <div className="stats-title">Latency Breakdown {history ? `(${history.samples} samples)` : ''}</div>
+
+      {/* === 1. Pipeline latency (measured on Jetson, shown for reference) === */}
+      <div className="stats-section-label">1. Pipeline (capture → Agora SDK)</div>
       <div className="stats-row">
-        <span>End-to-end</span>
-        <span className="stats-val" style={{ color: latencyColor(s.end2EndDelay) }}>{fmt(s.end2EndDelay)} ms</span>
+        <span>Sender pipeline</span>
+        <span className="stats-val" style={{ color: '#94a3b8' }}>see Jetson logs</span>
       </div>
+
+      {/* === 2. Network latency === */}
+      <div className="stats-section-label">2. Network (Jetson → Browser)</div>
       <div className="stats-row">
-        <span>Transport</span>
+        <span>Transport delay</span>
         <span className="stats-val" style={{ color: latencyColor(s.transportDelay) }}>{fmt(s.transportDelay)} ms</span>
-      </div>
-      <div className="stats-row">
-        <span>Jitter buffer</span>
-        <span className="stats-val">{fmt(s.receiveDelay)} ms</span>
       </div>
       {rtt != null && (
         <div className="stats-row">
@@ -186,6 +332,35 @@ function StatsOverlay({ uid, stats, rtt }) {
           <span className="stats-val">{fmt(rtt)} ms</span>
         </div>
       )}
+
+      {/* === 3. Render latency === */}
+      <div className="stats-section-label">3. Render (receive → display)</div>
+      <div className="stats-row">
+        <span>Decode + jitter buffer</span>
+        <span className="stats-val" style={{ color: latencyColor(s.receiveDelay) }}>{fmt(s.receiveDelay)} ms</span>
+      </div>
+      {renderStats && renderStats.paintFps != null && (
+        <div className="stats-row">
+          <span>Paint FPS (actual)</span>
+          <span className="stats-val">{renderStats.paintFps} fps</span>
+        </div>
+      )}
+      {renderStats && renderStats.droppedFrames != null && renderStats.droppedFrames > 0 && (
+        <div className="stats-row">
+          <span>Dropped frames</span>
+          <span className="stats-val" style={{ color: '#f87171' }}>{renderStats.droppedFrames}</span>
+        </div>
+      )}
+
+      <hr className="stats-divider" />
+      {/* === Total === */}
+      <div className="stats-row">
+        <span><strong>Total E2E</strong></span>
+        <span className="stats-val" style={{ color: latencyColor(s.end2EndDelay) }}><strong>{fmt(s.end2EndDelay)} ms</strong></span>
+      </div>
+      <div className="stats-row" style={{ opacity: 0.7, fontSize: '0.85em' }}>
+        <span>(+ pipeline latency on Jetson)</span>
+      </div>
 
       {showDetail && e2eStats && (
         <>
@@ -204,14 +379,14 @@ function StatsOverlay({ uid, stats, rtt }) {
                 <td>{e2eStats.max}</td>
               </tr>
               <tr>
-                <td>Transport</td>
+                <td>Network</td>
                 <td>{transportStats.min}</td>
                 <td>{transportStats.avg}</td>
                 <td>{transportStats.p95}</td>
                 <td>{transportStats.max}</td>
               </tr>
               <tr>
-                <td>Jitter</td>
+                <td>Decode+Buf</td>
                 <td>{jitterStats.min}</td>
                 <td>{jitterStats.avg}</td>
                 <td>{jitterStats.p95}</td>
@@ -279,9 +454,10 @@ function useTeleop(client, isConnected) {
 
   const sendTeleop = useCallback((cmd) => {
     if (!teleopEnabled) return
-    const payload = JSON.stringify(cmd)
+    const msg = { ...cmd, ts: Date.now() }
+    const payload = JSON.stringify(msg)
     client.sendStreamMessage(new TextEncoder().encode(payload))
-      .then(() => setLastCmd(cmd))
+      .then(() => setLastCmd(msg))
       .catch(err => console.error('Failed to send teleop:', err))
   }, [client, teleopEnabled])
 
@@ -351,7 +527,7 @@ function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, sendTeleop }) {
       <div className="teleop-hint">Keyboard: W/A/S/D or Arrow keys | Space = Stop</div>
       {lastCmd && (
         <div className="teleop-status">
-          Last: linear={lastCmd.linear} angular={lastCmd.angular}
+          Last: linear={lastCmd.linear} angular={lastCmd.angular} ts={lastCmd.ts}
         </div>
       )}
       {robotStatus && (
@@ -363,7 +539,27 @@ function TeleopPanel({ teleopEnabled, lastCmd, robotStatus, sendTeleop }) {
   )
 }
 
-function Viewer({ channel }) {
+function StreamCard({ track, showStats, videoStats, rtt }) {
+  const containerRef = useRef(null)
+  const renderStats = useRenderLatency(containerRef)
+  const uid = track.getUserId()
+
+  // Publish render stats globally so CSV logger can pick them up
+  useEffect(() => {
+    if (renderStats) renderStatsStore.set(uid, renderStats)
+    return () => renderStatsStore.delete(uid)
+  }, [uid, renderStats])
+
+  return (
+    <div className="stream-card" ref={containerRef}>
+      <RemoteVideoTrack track={track} play={true} style={{ width: '100%', height: '100%' }} />
+      <div className="stream-label">UID: {uid}</div>
+      {showStats && <StatsOverlay uid={uid} stats={videoStats} rtt={rtt} renderStats={renderStats} />}
+    </div>
+  )
+}
+
+function ViewerInner({ channel }) {
   const client = useRTCClient()
   const { isConnected, error: joinError } = useJoin({
     appid: APP_ID,
@@ -377,104 +573,146 @@ function Viewer({ channel }) {
   const rtt = useNetworkStats()
   const [showStats, setShowStats] = useState(true)
   const { teleopEnabled, lastCmd, robotStatus, sendTeleop } = useTeleop(client, isConnected)
-  // Log every stats update to CSV buffer
   useLatencyLogger(videoStats, rtt)
 
   if (joinError) {
-    return <div className="status error">Failed to join: {joinError.message}</div>
+    return <div className="camera-panel"><div className="camera-header">{channel}</div><div className="status error">Failed to join: {joinError.message}</div></div>
   }
 
   if (!isConnected) {
-    return <div className="status">Connecting to channel "{channel}"...</div>
+    return <div className="camera-panel"><div className="camera-header">{channel}</div><div className="status">Connecting...</div></div>
   }
 
   return (
-    <div className="viewer">
-      <div className="status connected">
-        Connected to "{channel}" — {remoteUsers.length} stream(s)
-        <button
-          className="toggle-stats"
-          onClick={() => setShowStats((v) => !v)}
-        >
-          {showStats ? 'Hide Stats' : 'Show Stats'}
-        </button>
-        <button
-          className="toggle-stats"
-          onClick={() => csvLog.download()}
-          title="Download latency CSV log"
-        >
-          Download CSV ({csvLog.rows.length} rows)
+    <div className="camera-panel">
+      <div className="camera-header">
+        {channel} — {remoteUsers.length} stream(s)
+        <button className="toggle-stats" onClick={() => setShowStats((v) => !v)}>
+          {showStats ? 'Hide Stats' : 'Stats'}
         </button>
       </div>
-      <TeleopPanel
-        teleopEnabled={teleopEnabled}
-        lastCmd={lastCmd}
-        robotStatus={robotStatus}
-        sendTeleop={sendTeleop}
-      />
-      {remoteUsers.length === 0 && (
-        <div className="status waiting">
-          Waiting for streams... Make sure your GStreamer pipeline is running.
+      {remoteUsers.length === 0 ? (
+        <div className="status waiting">Waiting for stream...</div>
+      ) : (
+        <div className="camera-streams">
+          {videoTracks.map((track) => (
+            <StreamCard key={track.getUserId()} track={track} showStats={showStats} videoStats={videoStats} rtt={rtt} />
+          ))}
         </div>
       )}
-      <div className="streams-grid">
-        {videoTracks.map((track) => (
-          <div key={track.getUserId()} className="stream-card">
-            <RemoteVideoTrack
-              track={track}
-              play={true}
-              style={{ width: '100%', height: '100%' }}
-            />
-            <div className="stream-label">UID: {track.getUserId()}</div>
-            {showStats && <StatsOverlay uid={track.getUserId()} stats={videoStats} rtt={rtt} />}
-          </div>
-        ))}
-      </div>
+    </div>
+  )
+}
+
+function Viewer({ channel }) {
+  const [client] = useState(() => createClient())
+  return (
+    <AgoraRTCProvider client={client}>
+      <ViewerInner channel={channel} />
+    </AgoraRTCProvider>
+  )
+}
+
+function ExportToolbar() {
+  const [rowCount, setRowCount] = useState(latencyLog.rows.length)
+
+  // Refresh row count periodically so the badge stays current
+  useEffect(() => {
+    const id = setInterval(() => setRowCount(latencyLog.rows.length), 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  return (
+    <div className="export-toolbar">
+      <span className="export-badge">{rowCount} samples</span>
+      <button className="export-btn" onClick={() => latencyLog.downloadJSON()} title="Structured JSON — best for programmatic analysis">
+        JSON
+      </button>
+      <button className="export-btn" onClick={() => latencyLog.downloadCSV()} title="CSV — good for spreadsheets">
+        CSV
+      </button>
+      <button
+        className="export-btn export-btn-danger"
+        onClick={() => {
+          if (rowCount === 0 || window.confirm(`Clear ${rowCount} latency samples?`)) {
+            latencyLog.clear()
+            setRowCount(0)
+          }
+        }}
+        title="Discard all collected samples"
+      >
+        Clear
+      </button>
     </div>
   )
 }
 
 function App() {
-  const [channel, setChannel] = useState(DEFAULT_CHANNEL)
-  const [activeChannel, setActiveChannel] = useState(null)
+  const [selected, setSelected] = useState(new Set())
+  const [activeChannels, setActiveChannels] = useState(null)
 
-  const handleJoin = (e) => {
-    e.preventDefault()
-    if (channel.trim()) {
-      setActiveChannel(channel.trim())
-    }
+  const toggle = (cam) => {
+    setSelected(prev => {
+      const next = new Set(prev)
+      next.has(cam) ? next.delete(cam) : next.add(cam)
+      return next
+    })
   }
 
-  const handleLeave = () => {
-    setActiveChannel(null)
+  const selectAll = () => setSelected(new Set(CAMERAS))
+  const selectNone = () => setSelected(new Set())
+
+  const handleJoin = () => {
+    if (selected.size > 0) setActiveChannels([...selected].sort())
   }
+
+  const handleLeave = () => setActiveChannels(null)
 
   return (
     <div className="app">
       <h1>Agora Stream Viewer</h1>
 
-      {!activeChannel ? (
-        <form className="join-form" onSubmit={handleJoin}>
-          <label htmlFor="channel">Channel Name</label>
-          <div className="input-row">
-            <input
-              id="channel"
-              type="text"
-              value={channel}
-              onChange={(e) => setChannel(e.target.value)}
-              placeholder="Enter channel name"
-            />
-            <button type="submit">Join</button>
+      {!activeChannels ? (
+        <div className="camera-selector">
+          <label className="selector-label">Select Cameras</label>
+          <div className="selector-actions">
+            <button type="button" className="selector-btn" onClick={selectAll}>All</button>
+            <button type="button" className="selector-btn" onClick={selectNone}>None</button>
           </div>
-        </form>
+          <div className="camera-checkboxes">
+            {CAMERAS.map(cam => (
+              <label key={cam} className={`camera-checkbox ${selected.has(cam) ? 'checked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={selected.has(cam)}
+                  onChange={() => toggle(cam)}
+                />
+                {cam}
+              </label>
+            ))}
+          </div>
+          <button
+            className="join-btn"
+            onClick={handleJoin}
+            disabled={selected.size === 0}
+          >
+            Join {selected.size} Camera{selected.size !== 1 ? 's' : ''}
+          </button>
+          <ExportToolbar />
+        </div>
       ) : (
         <div>
-          <button className="leave-btn" onClick={handleLeave}>
-            Leave Channel
-          </button>
-          <AgoraRTCProvider client={client}>
-            <Viewer channel={activeChannel} />
-          </AgoraRTCProvider>
+          <div className="active-toolbar">
+            <button className="leave-btn" onClick={handleLeave}>
+              Leave All
+            </button>
+            <ExportToolbar />
+          </div>
+          <div className="cameras-grid">
+            {activeChannels.map(ch => (
+              <Viewer key={ch} channel={ch} />
+            ))}
+          </div>
         </div>
       )}
     </div>

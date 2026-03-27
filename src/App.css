@@ -1,5 +1,5 @@
 .app {
-  max-width: 1200px;
+  max-width: 1600px;
   margin: 0 auto;
   padding: 24px;
 }
@@ -188,6 +188,24 @@ h1 {
   font-weight: 400;
 }
 
+.stats-section-label {
+  color: #a5b4fc;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-top: 6px;
+  margin-bottom: 2px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.stats-section-label:first-of-type {
+  margin-top: 2px;
+  border-top: none;
+  padding-top: 0;
+}
+
 .stats-hint {
   text-align: center;
   color: #888;
@@ -277,6 +295,179 @@ h1 {
 
 .teleop-status.robot-status {
   color: #7df;
+}
+
+/* Camera selector */
+.camera-selector {
+  max-width: 500px;
+}
+
+.selector-label {
+  font-weight: 600;
+  font-size: 16px;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.selector-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.selector-btn {
+  padding: 4px 14px;
+  font-size: 13px;
+  background: #eee;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.camera-checkboxes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.camera-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 2px solid #ddd;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 14px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.camera-checkbox.checked {
+  border-color: #0066ff;
+  background: rgba(0, 102, 255, 0.08);
+}
+
+.camera-checkbox input {
+  accent-color: #0066ff;
+}
+
+.join-btn {
+  padding: 10px 28px;
+  background: #0066ff;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.join-btn:disabled {
+  background: #999;
+  cursor: not-allowed;
+}
+
+.join-btn:not(:disabled):hover {
+  background: #0052cc;
+}
+
+.active-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.active-toolbar .leave-btn {
+  margin-bottom: 0;
+}
+
+/* Export toolbar */
+.export-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.export-badge {
+  font-size: 12px;
+  color: #888;
+  margin-right: 4px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.export-btn {
+  padding: 4px 12px;
+  border: 1px solid #444;
+  border-radius: 4px;
+  background: #222;
+  color: #ccc;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.export-btn:hover {
+  background: #333;
+  color: #fff;
+}
+
+.export-btn-danger {
+  border-color: #6b2020;
+  color: #f87171;
+}
+
+.export-btn-danger:hover {
+  background: #3b1111;
+  color: #fca5a5;
+}
+
+/* Multi-camera grid */
+.cameras-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(480px, 1fr));
+  gap: 16px;
+}
+
+.camera-panel {
+  background: #111;
+  border: 1px solid #333;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.camera-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #1a2a1a;
+  color: #8fd;
+  font-weight: 600;
+  font-size: 14px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.camera-streams .stream-card {
+  border-radius: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .selector-btn {
+    background: #333;
+    border-color: #555;
+    color: #ddd;
+  }
+  .camera-checkbox {
+    border-color: #444;
+    color: #ddd;
+  }
+  .camera-checkbox.checked {
+    border-color: #4499ff;
+    background: rgba(68, 153, 255, 0.1);
+  }
 }
 
 @media (prefers-color-scheme: dark) {
